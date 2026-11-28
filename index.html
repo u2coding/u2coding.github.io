@@ -75,10 +75,13 @@ select{font:inherit;font-size:14px;color:var(--ink);background:var(--paper);bord
 .tag{background:var(--chip);border-radius:4px;padding:2px 7px}
 .tag.core{color:var(--gold);font-weight:700}
 .tag.chao{color:var(--red)}
+.tag.back{background:var(--ink);color:var(--paper)}
 .prog{margin-left:auto;font-family:var(--f-word);font-variant-numeric:tabular-nums}
 .prompt{font-size:clamp(19px,3.6vw,24px);font-weight:600;line-height:1.45;text-wrap:pretty;margin:0}
 .pos{color:var(--muted);font-weight:400}
 .hint{font-family:var(--f-word);color:var(--faint);font-size:14px;letter-spacing:.18em;min-height:1.4em}
+.hint .peek{color:var(--ink);font-size:20px;font-weight:700;letter-spacing:.04em}
+.hint .peeknote{font-family:var(--f-ui);font-size:12px;letter-spacing:0;color:var(--red);margin-left:10px}
 .lines{position:relative;height:72px;border-radius:6px;
   background:
    linear-gradient(var(--rule),var(--rule)) 0 14px/100% 1px no-repeat,
@@ -267,6 +270,7 @@ textarea.keybox{font-size:13px}
         <li>再按“图表数据”“应用文”这类题型词，以及你常练的话题刷“全部”。</li>
         <li>每个词看一眼例句，最好当场用它造个句子。阅卷时拼错、用错比只用简单词更扣分。</li>
         <li>隔天先练“错词本”，清空了再练新词。</li>
+        <li>按 <b>上一个</b> 可以回看前面拼过的词（只看，不重新算分）。想不起来时点 <b>显示单词</b>，看着拼一遍，这个词会算错、进错词本。换了范围、词级或来源，再换回来时会接着上次的位置练。</li>
         <li>想练手写就勾 <b>手写模式</b>：在纸上写，点“下一个”往下翻。再勾 <b>显示例句</b>，题目下面会出现挖空的例句，看着语境写（空里可能是 increased 这样的变形，纸上写词条原形就行）。写完点“复制本轮题目”，连同纸的照片发给 AI 批改，再把它找出的错词粘贴到错词本的“导入错词”里。</li>
       </ol>
     </div>
@@ -393,34 +397,37 @@ function showTab(name){
 
 /* ---------- drill ---------- */
 const scopeSel=$('#scope'); scopeSel.value=store.get('scope','all'); if(!scopeSel.value) scopeSel.value='all';
-const getLvl=segBind('#lvl','lvl','1',()=>{custom=null;start()});
-const getSrc=segBind('#src','src','all',()=>{custom=null;start()});
+const getLvl=segBind('#lvl','lvl','1',()=>{park();custom=null;begin()});
+const getSrc=segBind('#src','src','all',()=>{park();custom=null;begin()});
 const optHint=$('#optHint'), optShuffle=$('#optShuffle'), optWrong=$('#optWrongOnly'), optHw=$('#optHw'), optEx=$('#optEx');
 optHint.checked=store.get('hint',true); optShuffle.checked=store.get('shuffle',true); optHw.checked=store.get('hw',false); optEx.checked=store.get('hwex',false);
 const paintExBox=()=>{$('#optExBox').hidden=!optHw.checked}; paintExBox(); // 显示例句 is a handwriting-mode option
 optHw.addEventListener('change',()=>{store.set('hw',optHw.checked);paintExBox();paint()});
 optEx.addEventListener('change',()=>{store.set('hwex',optEx.checked);paint()});
-scopeSel.addEventListener('change',()=>{store.set('scope',scopeSel.value);custom=null;start()});
+scopeSel.addEventListener('change',()=>{store.set('scope',scopeSel.value);park();custom=null;begin()});
 optHint.addEventListener('change',()=>{store.set('hint',optHint.checked);paint()});
 optShuffle.addEventListener('change',()=>{store.set('shuffle',optShuffle.checked);start()});
-optWrong.addEventListener('change',()=>{custom=null;optWrong.checked?start():exitWrong()});
-$('#exitCustom').addEventListener('click',()=>{custom=null;start()});
+optWrong.addEventListener('change',()=>{custom=null;if(optWrong.checked){park();start()} else exitWrong()});
+$('#exitCustom').addEventListener('click',()=>{custom=null;begin()});
 $('#restart').addEventListener('click',()=>start());
 // “练这些错词” widens the filters for that round only; leaving wrong-only mode puts back the saved ones
 function restoreFilters(){
   scopeSel.value=store.get('scope','all'); if(!scopeSel.value) scopeSel.value='all';
   getLvl.set(store.get('lvl','1')); getSrc.set(store.get('src','all'));
 }
-function exitWrong(){optWrong.checked=false;restoreFilters();start()}
+function exitWrong(){optWrong.checked=false;restoreFilters();begin()}
 
 let custom=null; // a round of searched words, {q,ids}; changing the drill's filters ends it
 let deck=[],pos=0,ok=0,bad=0,state='ask',last=null,hand={},cut=0; // hand[id]: 'h' written on paper in handwriting mode, 'g' given up there; cut: the last question number copied
+let res=[],peek=false; // res[i]: how deck[i] was answered, for 上一个 ({got,good}; {h:1} written on paper); peek: 显示单词 was pressed on the word being answered
+let back=0,draft=''; // 上一个: how many words behind the one being answered the card shows; draft: what had been typed there meanwhile
+let rkey=null; // the round's 范围|词级|来源, under which it waits in 'rounds' while another is practised; null for searched words and wrong-only rounds
 // the round in progress (word order, position, score, filters it was built from) is saved so a refresh picks up where it left off;
 // v is the word list's version, since ids saved against another list would point at other words
 const DV=D.meta.v||1;
-function save(){store.set('round',{v:DV,ids:deck.map(r=>r.id),pos,ok,bad,state,last,hand,cut,cq:custom&&custom.q,cids:custom&&custom.ids,wo:optWrong.checked,sc:scopeSel.value,lvl:getLvl(),src:getSrc()})}
-function resume(){
-  const s=store.get('round',null);
+function snap(){return {v:DV,ids:deck.map(r=>r.id),pos,ok,bad,state,last,hand,cut,res,peek,cq:custom&&custom.q,cids:custom&&custom.ids,wo:optWrong.checked,sc:scopeSel.value,lvl:getLvl(),src:getSrc()}}
+function save(){store.set('round',snap())}
+function load(s){ // make a saved round the one in progress; false if it doesn't fit the word list
   if(!s||s.v!==DV||!Array.isArray(s.ids)||typeof s.lvl!=='string'||typeof s.src!=='string') return false;
   const byId={}; R.forEach(r=>byId[r.id]=r);
   const d=s.ids.map(id=>byId[id]); if(!d.length||!d.every(Boolean)) return false;
@@ -429,7 +436,23 @@ function resume(){
   deck=d; pos=Math.min(s.pos|0,deck.length); ok=s.ok|0; bad=s.bad|0; hand=s.hand&&typeof s.hand==='object'?s.hand:{}; cut=s.cut|0;
   custom=Array.isArray(s.cids)&&s.cids.length?{q:String(s.cq||''),ids:s.cids}:null; paintCustom();
   state=s.state==='show'&&s.last&&pos<deck.length?'show':'ask'; last=state==='show'?s.last:null;
+  res=Array.isArray(s.res)?s.res:[]; peek=state==='ask'&&!!s.peek; back=0; draft='';
+  rkey=custom||optWrong.checked?null:scopeSel.value+'|'+getLvl()+'|'+getSrc();
   paint(true); return true;
+}
+function resume(){return load(store.get('round',null))}
+function parked(){const v=store.get('rounds',{});return v&&typeof v==='object'&&!Array.isArray(v)?v:{}}
+function park(){ // leaving this round's filters: keep it, unless it is finished or untouched, to carry on with when they come back
+  if(!rkey||pos>=deck.length||!(pos||state==='show'||peek)) return;
+  const [sc,lvl,src]=rkey.split('|'), all=parked();
+  all[rkey]=Object.assign(snap(),{sc,lvl,src,wo:false,cq:null,cids:null,t:Date.now()}); // the controls may already show the new filters
+  Object.keys(all).sort((a,b)=>(all[b].t||0)-(all[a].t||0)).slice(24).forEach(k=>delete all[k]);
+  store.set('rounds',all);
+}
+function begin(){ // the round for the filters now set: the one left there earlier, or a new one
+  const k=custom||optWrong.checked?null:scopeSel.value+'|'+getLvl()+'|'+getSrc(), all=parked();
+  if(k&&all[k]){const s=all[k]; delete all[k]; store.set('rounds',all); if(load(s)){save();return}}
+  start();
 }
 function pool(){
   const lvl=getLvl(), src=getSrc(), sc=scopeSel.value;
@@ -441,7 +464,9 @@ function start(){
   if(!custom) deck=pool().slice();
   paintCustom();
   if(optShuffle.checked){for(let i=deck.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[deck[i],deck[j]]=[deck[j],deck[i]]}}
-  pos=0;ok=0;bad=0;state='ask';last=null;hand={};cut=0;save();paint(true);
+  rkey=custom||optWrong.checked?null:scopeSel.value+'|'+getLvl()+'|'+getSrc();
+  const all=parked(); if(rkey&&all[rkey]){delete all[rkey];store.set('rounds',all)} // starting over these filters drops the round kept for them
+  pos=0;ok=0;bad=0;state='ask';last=null;hand={};cut=0;res=[];peek=false;back=0;draft='';save();paint(true);
 }
 function norm(s){return s.toLowerCase().replace(/[’']/g,"'").replace(/\s+/g,' ').trim()}
 function accepted(r){return [r.w,...r.alt].map(norm)}
@@ -484,6 +509,7 @@ function fillCard(inp,before,after,shown,got){ // replace everything on the card
   [...lines.parentNode.children].forEach(el=>{if(el!==lines) el.remove()});
   lines.insertAdjacentHTML('beforebegin',before); lines.insertAdjacentHTML('afterend',after);
   lines.classList.toggle('shown',shown); inp.setAttribute('aria-readonly',String(shown));
+  inp.lock=shown?got:null; // while an answer shows, typing in the box is put back to this
   if(shown) inp.value=got;
 }
 function keepFocus(box){ // a tap on the card's buttons would take focus from the answer box and close the phone keyboard
@@ -494,8 +520,35 @@ function inView(a,b){ // scroll as little as needed to show a's top down to b's 
   const up=a.getBoundingClientRect().top-t-8, down=b.getBoundingClientRect().bottom-t-h+8;
   if(up<0) scrollBy(0,up); else if(down>0) scrollBy(0,Math.min(down,up));
 }
+function bindAns(inp){
+  inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&state==='ask'&&!back){e.preventDefault();e.stopPropagation();check()}});
+  inp.addEventListener('input',()=>{if(inp.lock!=null) inp.value=inp.lock});
+}
+function verdictHTML(r,v,live){ // the result box for r answered as v ({got,good}; peek, right: the word had been shown, and was then spelled right); none for v null
+  const right=!!v&&(v.good||!!v.right), seen=v&&v.peek?'（看过单词'+(right?'，算错）':'）'):'';
+  return `<div class="verdict ${v?(v.good?'ok':'bad'):''}"><div class="vhead">${v?`<span class="mark">${v.good?'✓ 正确':right?'✓ 拼对了':(v.got?'✗ 拼错了':'✗ 没写出来')}${seen}</span>`:''}<span class="answer">${!v||right?esc(r.w):diff(r.w,v.got)}</span>${(v&&!right&&v.got)?`<span class="yours">${esc(v.got)}</span>`:''}</div>
+      ${r.alt.length?`<div style="font-size:13px;color:var(--muted)">也可写作：${r.alt.map(esc).join('、')}</div>`:''}
+      <div class="col"><span class="en">${esc(r.col)}</span>　<span class="cn">${esc(r.colcn)}</span></div>
+      ${r.rep.length||r.book?`<div class="book">${[r.rep.length?'代替的难词：'+esc(r.rep.join('、')):'',r.book?'书中释义：'+esc(r.book):''].filter(Boolean).join('\n')}</div>`:''}
+      ${(live&&!v.good&&!v.peek&&v.got)?'<div class="override"><button class="btn ghost" id="override">我写的也对（如英美拼写差异），不算错</button></div>':''}
+    </div>`;
+}
+function metaHTML(r,prog){const c=CAT[r.cat];return `<div class="meta">${back?'<span class="tag back">回看</span>':''}<span class="tag">${esc(c.name)}</span>${r.p===1?'<span class="tag core">★ 核心</span>':''}<span class="tag ${r.src==='保'?'chao':''}">${esc(srcLabel(r))}</span><span class="prog">${prog}</span></div>`}
+const prevBtn=i=>i>0?'<button class="btn" id="prev">上一个</button>':''; // 上一个 from the card at deck position i
+function paintBack(){ // 上一个: the word back steps behind the one being answered, shown as it was left; nothing on it counts again
+  const i=pos-back, r=deck[i], v=res[i]||null, hw=optHw.checked, h=v&&v.h; // h: written on paper, so there is no answer to show
+  const inp=answerCard($('#drill'),'ans','写出英文单词',bindAns);
+  inp.deck=deck; inp.pos=-1; // not the word being answered, whose draft is kept apart
+  inp.closest('.card').classList.toggle('hw',hw);
+  const top=metaHTML(r,`回看 ${i+1} / ${deck.length}`)+`<p class="prompt">${promptHTML(h?r.q:r.prompt)}</p>`
+    +(h?`<div class="hint">${optHint.checked?esc(hintOf(r.w))+`　(${letters(r.w)})`:''}</div>${hw&&optEx.checked?exHTML(r):''}`:'');
+  const bot=(h?'':verdictHTML(r,v,false))+`<div class="actions"><button class="btn primary" id="fwd">下一个</button>${prevBtn(i)}<span class="kbd">回车下一个</span></div>`;
+  fillCard(inp,top,bot,true,v&&v.got||'');
+  $('#fwd').onclick=fwd; const p=$('#prev'); if(p) p.onclick=prev;
+}
 function paint(focus){
   const box=$('#drill');
+  if(back&&deck.length&&pos-back>=0) return paintBack();
   if(!deck.length){
     box.innerHTML=`<div class="empty">${optWrong.checked?'错词本里还没有这个范围的词。先练一轮，拼错的词会自动收进来。<div class="actions" style="justify-content:center;margin-top:10px"><button class="btn" id="exitWrong">退出错词练习</button></div>':'这个范围里没有词，换个范围或词级试试。'}</div>`;
     if(optWrong.checked) $('#exitWrong').onclick=exitWrong;
@@ -505,68 +558,77 @@ function paint(focus){
     const tot=ok+bad, rate=tot?Math.round(ok*100/tot):0, nk=Object.keys(hand).length, nh=Object.values(hand).filter(v=>v==='h').length;
     box.innerHTML=`<div class="card done">${nk?`<div class="big">${nh}</div><div>本轮手写 ${nh} 个词${tot?`；在线作答 ${tot} 个，对 ${ok} 个`:''}${bad?`，${bad} 个进了错词本`:''}。把纸上的答案和题目清单发给 AI 批改，再到错词本里导入错词。</div>`
       :`<div class="big">${ok} / ${tot}</div><div>正确率 ${rate}%${bad?`，有 ${bad} 个词进了错词本`:'，全部拼对'}</div>`}
-      <div class="actions" style="justify-content:center">${nk?'<button class="btn primary" id="copyKey">复制本轮题目</button><button class="btn" id="goImport">去导入错词</button>':''}<button class="btn${nk?'':' primary'}" id="again">再来一轮</button>${optWrong.checked?'<button class="btn" id="exitWrong">退出错词练习</button>':bad?'<button class="btn" id="goWrong">只练错词</button>':''}</div></div>`;
-    $('#again').onclick=()=>start();
+      <div class="actions" style="justify-content:center">${nk?'<button class="btn primary" id="copyKey">复制本轮题目</button><button class="btn" id="goImport">去导入错词</button>':''}<button class="btn${nk?'':' primary'}" id="again">再来一轮</button>${optWrong.checked?'<button class="btn" id="exitWrong">退出错词练习</button>':bad?'<button class="btn" id="goWrong">只练错词</button>':''}${prevBtn(pos)}</div></div>`;
+    $('#again').onclick=()=>start(); $('#prev').onclick=prev;
     if(nk){$('#copyKey').onclick=()=>openCopy('w',$('#copyKey'));$('#goImport').onclick=openImport}
     if(optWrong.checked) $('#exitWrong').onclick=exitWrong;
     else if(bad) $('#goWrong').onclick=()=>{optWrong.checked=true;custom=null;start()};
     return;
   }
-  const r=deck[pos]; const c=CAT[r.cat];
-  const inp=answerCard(box,'ans','写出英文单词',inp=>{
-    inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&state==='ask'){e.preventDefault();e.stopPropagation();check()}});
-    inp.addEventListener('input',()=>{if(state==='show') inp.value=last.got});
-  });
-  if(inp.deck!==deck||inp.pos!==pos){inp.deck=deck;inp.pos=pos;inp.value=''} // a new word
+  const r=deck[pos];
+  const inp=answerCard(box,'ans','写出英文单词',bindAns);
+  if(inp.deck!==deck||inp.pos!==pos){inp.deck=deck;inp.pos=pos;inp.value=''} // a new word, or back from 上一个
+  if(draft&&state==='ask'){inp.value=draft;draft=''}
   const hw=optHw.checked, copyBtn=hw&&Object.keys(hand).length?'<button class="btn ghost" id="copyKey">复制已写题目</button>':'';
   inp.closest('.card').classList.toggle('hw',hw);
-  const top=`<div class="meta"><span class="tag">${esc(c.name)}</span>${r.p===1?'<span class="tag core">★ 核心</span>':''}<span class="tag ${r.src==='保'?'chao':''}">${esc(srcLabel(r))}</span><span class="prog">${pos+1} / ${deck.length}${hw?'':` · 对 ${ok} · 错 ${bad}`}</span></div>
+  const top=metaHTML(r,`${pos+1} / ${deck.length}${hw?'':` · 对 ${ok} · 错 ${bad}`}`)+`
   <p class="prompt">${promptHTML(state==='ask'?r.q:r.prompt)}</p>
-  <div class="hint">${optHint.checked?esc(hintOf(r.w))+`　(${letters(r.w)})`:''}</div>${state==='ask'&&hw&&optEx.checked?exHTML(r):''}`;
+  <div class="hint">${state==='ask'&&peek&&!hw?`<span class="peek">${esc(r.w)}</span><span class="peeknote">看过单词，算错</span>`:optHint.checked?esc(hintOf(r.w))+`　(${letters(r.w)})`:''}</div>${state==='ask'&&hw&&optEx.checked?exHTML(r):''}`;
   let bot;
   if(state==='ask'){
-    bot=hw?`<div class="actions"><button class="btn primary" id="hwnext">下一个</button><button class="btn" id="giveup">不会，看答案</button>${copyBtn}<span class="kbd">回车下一个</span></div>`
-      :`<div class="actions"><button class="btn primary" id="check">检查</button><button class="btn" id="giveup">不会，看答案</button><span class="kbd">回车检查 · 再按回车下一个</span></div>`;
+    bot=hw?`<div class="actions"><button class="btn primary" id="hwnext">下一个</button><button class="btn" id="giveup">不会，看答案</button>${copyBtn}${prevBtn(pos)}<span class="kbd">回车下一个</span></div>`
+      :`<div class="actions"><button class="btn primary" id="check">检查</button><button class="btn" id="giveup">不会，看答案</button>${peek?'':'<button class="btn" id="peek">显示单词</button>'}${prevBtn(pos)}<span class="kbd">回车检查 · 再按回车下一个</span></div>`;
   } else {
-    const good=last.good;
-    bot=`<div class="verdict ${good?'ok':'bad'}"><div class="vhead"><span class="mark">${good?'✓ 正确':(last.got?'✗ 拼错了':'✗ 没写出来')}</span><span class="answer">${good?esc(r.w):diff(r.w,last.got)}</span>${(!good&&last.got)?`<span class="yours">${esc(last.got)}</span>`:''}</div>
-      ${r.alt.length?`<div style="font-size:13px;color:var(--muted)">也可写作：${r.alt.map(esc).join('、')}</div>`:''}
-      <div class="col"><span class="en">${esc(r.col)}</span>　<span class="cn">${esc(r.colcn)}</span></div>
-      ${r.rep.length||r.book?`<div class="book">${[r.rep.length?'代替的难词：'+esc(r.rep.join('、')):'',r.book?'书中释义：'+esc(r.book):''].filter(Boolean).join('\n')}</div>`:''}
-      ${(!good&&last.got)?'<div class="override"><button class="btn ghost" id="override">我写的也对（如英美拼写差异），不算错</button></div>':''}
-    </div>
-    <div class="actions"><button class="btn primary" id="next">下一个</button>${copyBtn}<span class="kbd">回车下一个</span></div>`;
+    bot=verdictHTML(r,last,true)+`
+    <div class="actions"><button class="btn primary" id="next">下一个</button>${copyBtn}${prevBtn(pos)}<span class="kbd">回车下一个</span></div>`;
   }
   fillCard(inp,top,bot,state==='show',last&&last.got);
   const ck=$('#copyKey'); if(ck) ck.onclick=()=>openCopy('w',ck);
+  const p=$('#prev'); if(p) p.onclick=prev;
   if(state==='ask'&&hw){
     $('#hwnext').onclick=hwNext; $('#giveup').onclick=()=>check(true);
     if(focus!==false) $('#hwnext').focus({preventScroll:true}); // a button, so no phone keyboard; Enter on a real keyboard presses it
   } else if(state==='ask'){
     $('#check').onclick=check; $('#giveup').onclick=()=>check(true);
+    const pk=$('#peek'); if(pk) pk.onclick=reveal;
     if(focus!==false) inp.focus({preventScroll:true});
   } else { // focus stays in the answer box, so the keyboard stays up and its Enter key goes on to the next word
     $('#next').onclick=next;
-    const ov=$('#override'); if(ov) ov.onclick=()=>{ if(wrong[r.w]){wrong[r.w]--; if(wrong[r.w]<=0) delete wrong[r.w]; store.set('wrong',wrong)} bad--;ok++;last.good=true;logFix('w',r.w,last.day);save();updWrongCount();paint();inView($('#drill .verdict'),$('#next'))};
+    const ov=$('#override'); if(ov) ov.onclick=()=>{ if(wrong[r.w]){wrong[r.w]--; if(wrong[r.w]<=0) delete wrong[r.w]; store.set('wrong',wrong)} bad--;ok++;last.good=true;if(res[pos]) res[pos].good=true;logFix('w',r.w,last.day);save();updWrongCount();paint();inView($('#drill .verdict'),$('#next'))};
   }
 }
 keepFocus($('#drill'));
 function check(give){
   const r=deck[pos]; const got=give===true?'':$('#ans').value;
   if(give!==true&&!got.trim()){ $('#ans').focus(); return; }
-  const good=give!==true&&accepted(r).includes(norm(got));
-  if(good) ok++; else {bad++; wrong[r.w]=(wrong[r.w]||0)+1; store.set('wrong',wrong); updWrongCount()}
+  const right=give!==true&&accepted(r).includes(norm(got)), good=right&&!peek;
+  if(!peek){ if(good) ok++; else {bad++; wrong[r.w]=(wrong[r.w]||0)+1; store.set('wrong',wrong); updWrongCount()} } // after 显示单词 it was counted already
   if(give===true&&optHw.checked) hand[r.id]='g';
-  last={got:give===true?'':got.trim(),good,day:logAnswer('w',r.w,good)}; state='show'; save(); paint();
+  last={got:give===true?'':got.trim(),good,day:peek?null:logAnswer('w',r.w,good)}; if(peek){last.peek=1;last.right=right}
+  res[pos]={got:last.got,good,peek:last.peek,right:last.right}; state='show'; save(); paint();
   inView($('#drill .verdict'),$('#next'));
 }
-function next(){pos++;state='ask';last=null;save();paint();const c=$('#drill .card');inView(c,$('#drill .lines')||c)}
+function next(){pos++;state='ask';last=null;peek=false;save();paint();const c=$('#drill .card');inView(c,$('#drill .lines')||c)}
 // handwriting: nothing to mark here, so the word only counts as practised (as right); 导入错词 brings back the ones the paper got wrong
-function hwNext(){const r=deck[pos]; hand[r.id]='h'; logAnswer('w',r.w,true); next()}
+function hwNext(){const r=deck[pos]; hand[r.id]='h'; res[pos]={h:1}; logAnswer('w',r.w,true); next()}
+function reveal(){ // 显示单词: like 不会, the word counts as not known (score, wrong book, practice log) right away, then stays up to be spelled
+  const r=deck[pos]; if(peek||state!=='ask') return;
+  peek=true; bad++; wrong[r.w]=(wrong[r.w]||0)+1; store.set('wrong',wrong); updWrongCount(); logAnswer('w',r.w,false);
+  save(); paint();
+}
+function prev(){ // 上一个: look back a word; score and position stay as they are
+  if(pos-back<=0) return;
+  if(!back&&state==='ask'&&$('#ans')) draft=$('#ans').value;
+  back++; paint(false); const c=$('#drill .card'); inView(c,c);
+}
+function fwd(){if(!back) return; back--; paint(back?false:undefined); const c=$('#drill .card'); inView(c,$('#drill .lines')||c)}
 document.addEventListener('keydown',e=>{ // Enter goes on in handwriting mode even after 下一个 has lost focus
-  if(e.key==='Enter'&&state==='ask'&&optHw.checked&&deck[pos]&&!$('#p-drill').hidden&&!/^(BUTTON|INPUT|SELECT|TEXTAREA|A|SUMMARY)$/.test(document.activeElement.tagName)){e.preventDefault();hwNext()}
+  if(e.key==='Enter'&&!back&&state==='ask'&&optHw.checked&&deck[pos]&&!$('#p-drill').hidden&&!/^(BUTTON|INPUT|SELECT|TEXTAREA|A|SUMMARY)$/.test(document.activeElement.tagName)){e.preventDefault();hwNext()}
 });
-document.addEventListener('keydown',e=>{ if(e.key==='Enter'&&state==='show'&&!$('#p-drill').hidden&&document.activeElement.tagName!=='SELECT'){ if(document.activeElement.id==='override') return; e.preventDefault(); next(); } });
+document.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!back&&state==='show'&&!$('#p-drill').hidden&&document.activeElement.tagName!=='SELECT'){ if(document.activeElement.id==='override') return; e.preventDefault(); next(); } });
+document.addEventListener('keydown',e=>{ // looking back: Enter goes forward again (a focused button presses itself)
+  if(e.key==='Enter'&&back&&!$('#p-drill').hidden&&!/^(BUTTON|SELECT|TEXTAREA|A|SUMMARY)$/.test(document.activeElement.tagName)){e.preventDefault();fwd()}
+});
 
 /* ---------- list ---------- */
 const lscope=$('#lscope'); lscope.value=store.get('lscope','all'); if(!lscope.value) lscope.value='all';
@@ -605,7 +667,7 @@ function renderWrong(){ // word-list words, then words only the synonym drill us
   $('#wrong').innerHTML=items.length?`<div class="wrong-list">${items.map(it=>`<div class="wl"><div>${it.h}</div><span class="n">错 ${it.n} 次</span></div>`).join('')}</div>`
     :'<div class="empty">错词本是空的。在“默写”或“近义词辨析”里答错、点“不会”的词会自动收进来；手写的错词可以用“导入错词”加进来。</div>';
 }
-$('#drillWrong').addEventListener('click',()=>{optWrong.checked=true;custom=null;scopeSel.value='all';getLvl.set('0');getSrc.set('all');showTab('drill');start()});
+$('#drillWrong').addEventListener('click',()=>{park();optWrong.checked=true;custom=null;scopeSel.value='all';getLvl.set('0');getSrc.set('all');showTab('drill');start()});
 function askClear(){
   const box=$('#clearBox');
   box.innerHTML='<span class="confirm">确定清空？<button class="btn" id="cy">清空</button><button class="btn ghost" id="cn">取消</button></span>';
@@ -955,7 +1017,7 @@ qRes.addEventListener('click',e=>{
   const b=e.target.closest('button'); if(!b) return;
   if(b.id==='qClose') closeSearch();
   else if(b.id==='qDrill'){ // the found words become a round of their own, like 只练错词 leaving the saved filters alone
-    optWrong.checked=false; restoreFilters(); custom={q:found.q,ids:found.words.map(r=>r.id)};
+    park(); optWrong.checked=false; restoreFilters(); custom={q:found.q,ids:found.words.map(r=>r.id)};
     closeSearch(); showTab('drill'); start(); $('#drill').scrollIntoView({block:'start'});
   } else if(b.dataset.add){
     const k=b.dataset.add; if(!wrong[k]){wrong[k]=1;store.set('wrong',wrong);updWrongCount();if(!$('#p-wrong').hidden) renderWrong()}
@@ -1056,7 +1118,7 @@ function reloadState(){
   restoreFilters();
   lscope.value=store.get('lscope','all'); if(!lscope.value) lscope.value='all';
   getMask.set(store.get('mask','none')); lCore.checked=store.get('lcore',false);
-  if(!resume()) start();
+  if(!resume()) begin();
   sscope.value=store.get('sscope','all'); if(!sscope.value) sscope.value='all';
   sHint.checked=store.get('shint',true); sRec.checked=store.get('srec',false); sHw.checked=store.get('shw',false); sWrong.checked=false;
   if(!sresume()) sstart();
@@ -1166,7 +1228,7 @@ addEventListener('focus',pull);
 
 migrate(); updWrongCount(); paintToday();
 const h0=(location.hash||'').slice(1);
-if(!resume()) start();
+if(!resume()) begin();
 if(!sresume()) sstart();
 if(['list','syn','wrong','log'].includes(h0)) showTab(h0);
 ready=true; renderSync(); sync();
