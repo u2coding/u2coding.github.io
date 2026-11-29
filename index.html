@@ -535,13 +535,14 @@ function verdictHTML(r,v,live){ // the result box for r answered as v ({got,good
 }
 function metaHTML(r,prog){const c=CAT[r.cat];return `<div class="meta">${back?'<span class="tag back">回看</span>':''}<span class="tag">${esc(c.name)}</span>${r.p===1?'<span class="tag core">★ 核心</span>':''}<span class="tag ${r.src==='保'?'chao':''}">${esc(srcLabel(r))}</span><span class="prog">${prog}</span></div>`}
 const prevBtn=i=>i>0?'<button class="btn" id="prev">上一个</button>':''; // 上一个 from the card at deck position i
+const peekHint=r=>`<span class="peek">${esc(r.w)}</span><span class="peeknote">看过单词，算错</span>`; // 显示单词: the word in place of the first-letter hint
 function paintBack(){ // 上一个: the word back steps behind the one being answered, shown as it was left; nothing on it counts again
   const i=pos-back, r=deck[i], v=res[i]||null, hw=optHw.checked, h=v&&v.h; // h: written on paper, so there is no answer to show
   const inp=answerCard($('#drill'),'ans','写出英文单词',bindAns);
   inp.deck=deck; inp.pos=-1; // not the word being answered, whose draft is kept apart
   inp.closest('.card').classList.toggle('hw',hw);
   const top=metaHTML(r,`回看 ${i+1} / ${deck.length}`)+`<p class="prompt">${promptHTML(h?r.q:r.prompt)}</p>`
-    +(h?`<div class="hint">${optHint.checked?esc(hintOf(r.w))+`　(${letters(r.w)})`:''}</div>${hw&&optEx.checked?exHTML(r):''}`:'');
+    +(h?`<div class="hint">${v.peek?peekHint(r):optHint.checked?esc(hintOf(r.w))+`　(${letters(r.w)})`:''}</div>${hw&&optEx.checked?exHTML(r):''}`:'');
   const bot=(h?'':verdictHTML(r,v,false))+`<div class="actions"><button class="btn primary" id="fwd">下一个</button>${prevBtn(i)}<span class="kbd">回车下一个</span></div>`;
   fillCard(inp,top,bot,true,v&&v.got||'');
   $('#fwd').onclick=fwd; const p=$('#prev'); if(p) p.onclick=prev;
@@ -573,11 +574,12 @@ function paint(focus){
   inp.closest('.card').classList.toggle('hw',hw);
   const top=metaHTML(r,`${pos+1} / ${deck.length}${hw?'':` · 对 ${ok} · 错 ${bad}`}`)+`
   <p class="prompt">${promptHTML(state==='ask'?r.q:r.prompt)}</p>
-  <div class="hint">${state==='ask'&&peek&&!hw?`<span class="peek">${esc(r.w)}</span><span class="peeknote">看过单词，算错</span>`:optHint.checked?esc(hintOf(r.w))+`　(${letters(r.w)})`:''}</div>${state==='ask'&&hw&&optEx.checked?exHTML(r):''}`;
+  <div class="hint">${state==='ask'&&peek?peekHint(r):optHint.checked?esc(hintOf(r.w))+`　(${letters(r.w)})`:''}</div>${state==='ask'&&hw&&optEx.checked?exHTML(r):''}`;
   let bot;
   if(state==='ask'){
-    bot=hw?`<div class="actions"><button class="btn primary" id="hwnext">下一个</button><button class="btn" id="giveup">不会，看答案</button>${copyBtn}${prevBtn(pos)}<span class="kbd">回车下一个</span></div>`
-      :`<div class="actions"><button class="btn primary" id="check">检查</button><button class="btn" id="giveup">不会，看答案</button>${peek?'':'<button class="btn" id="peek">显示单词</button>'}${prevBtn(pos)}<span class="kbd">回车检查 · 再按回车下一个</span></div>`;
+    const peekBtn=peek?'':'<button class="btn" id="peek">显示单词</button>';
+    bot=hw?`<div class="actions"><button class="btn primary" id="hwnext">下一个</button><button class="btn" id="giveup">不会，看答案</button>${peekBtn}${copyBtn}${prevBtn(pos)}<span class="kbd">回车下一个</span></div>`
+      :`<div class="actions"><button class="btn primary" id="check">检查</button><button class="btn" id="giveup">不会，看答案</button>${peekBtn}${prevBtn(pos)}<span class="kbd">回车检查 · 再按回车下一个</span></div>`;
   } else {
     bot=verdictHTML(r,last,true)+`
     <div class="actions"><button class="btn primary" id="next">下一个</button>${copyBtn}${prevBtn(pos)}<span class="kbd">回车下一个</span></div>`;
@@ -585,12 +587,12 @@ function paint(focus){
   fillCard(inp,top,bot,state==='show',last&&last.got);
   const ck=$('#copyKey'); if(ck) ck.onclick=()=>openCopy('w',ck);
   const p=$('#prev'); if(p) p.onclick=prev;
+  const pk=$('#peek'); if(pk) pk.onclick=reveal;
   if(state==='ask'&&hw){
     $('#hwnext').onclick=hwNext; $('#giveup').onclick=()=>check(true);
     if(focus!==false) $('#hwnext').focus({preventScroll:true}); // a button, so no phone keyboard; Enter on a real keyboard presses it
   } else if(state==='ask'){
     $('#check').onclick=check; $('#giveup').onclick=()=>check(true);
-    const pk=$('#peek'); if(pk) pk.onclick=reveal;
     if(focus!==false) inp.focus({preventScroll:true});
   } else { // focus stays in the answer box, so the keyboard stays up and its Enter key goes on to the next word
     $('#next').onclick=next;
@@ -610,7 +612,8 @@ function check(give){
 }
 function next(){pos++;state='ask';last=null;peek=false;save();paint();const c=$('#drill .card');inView(c,$('#drill .lines')||c)}
 // handwriting: nothing to mark here, so the word only counts as practised (as right); 导入错词 brings back the ones the paper got wrong
-function hwNext(){const r=deck[pos]; hand[r.id]='h'; res[pos]={h:1}; logAnswer('w',r.w,true); next()}
+// after 显示单词 the word stays one not known: marked given up for the answer key, its practice log entry left as it is
+function hwNext(){const r=deck[pos]; if(peek){hand[r.id]='g'; res[pos]={h:1,peek:1}} else {hand[r.id]='h'; res[pos]={h:1}; logAnswer('w',r.w,true)} next()}
 function reveal(){ // 显示单词: like 不会, the word counts as not known (score, wrong book, practice log) right away, then stays up to be spelled
   const r=deck[pos]; if(peek||state!=='ask') return;
   peek=true; bad++; wrong[r.w]=(wrong[r.w]||0)+1; store.set('wrong',wrong); updWrongCount(); logAnswer('w',r.w,false);
@@ -861,7 +864,8 @@ function keyText(kind,a,b){ // those questions numbered a to b (all of them with
   const w=kind==='w', dk=w?deck:sdeck, hd=w?hand:shand, lines=[];
   dk.forEach((x,i)=>{
     const m=hd[keyOf(w,x)]; if(!m||(a&&(i+1<a||i+1>b))) return;
-    lines.push(`${i+1}. `+(w?`${x.q} —— ${x.w}${x.alt.length?`（也可写作 ${x.alt.join('、')}）`:''}${x.col?`｜例句：${x.col}${x.colcn?`（${x.colcn}）`:''}`:''}`:`${x.ex.replace(/\{[^}]*\}/,'____')}（${x.cn}）—— ${x.ans}`)+(m==='g'?'（不会，已记入错词本）':''));
+    lines.push(`${i+1}. `+(w?[x.w+(x.alt.length?`（也可写作 ${x.alt.join('、')}）`:''),x.prompt,x.col?x.col+(x.colcn?`（${x.colcn}）`:''):''].filter(Boolean).join(' - ') // 单词 - 意思 - 例句
+      :`${x.ex.replace(/\{[^}]*\}/,'____')}（${x.cn}）—— ${x.ans}`)+(m==='g'?'（不会，已记入错词本）':''));
   });
   return {n:lines.length,text:`写作词汇默写本 · ${w?'默写':'近义词辨析'}手写题目和答案（${a?`第 ${a}–${b} 题，共 `:''}${lines.length} 题）\n${lines.join('\n')}`};
 }
